@@ -1,0 +1,739 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+<title>Empanada Business Monitoring System</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css"/>
+<style>
+:root{--orange:#f97316;--cream:#fff7ed;--charcoal:#1f2937}
+body{background:#fafaf9;font-family:Inter,system-ui,sans-serif}
+.sidebar{transition:all .3s}
+.card{background:#fff;border-radius:1rem;box-shadow:0 4px 20px rgba(0,0,0,.05);padding:1.25rem}
+.btn{padding:.6rem 1.2rem;border-radius:.6rem;font-weight:600;transition:all .2s;display:inline-flex;align-items:center;gap:.5rem}
+.btn-orange{background:linear-gradient(135deg,#f97316,#ea580c);color:#fff}
+.btn-orange:hover{transform:translateY(-1px);box-shadow:0 4px 12px rgba(249,115,22,.4)}
+.btn-gray{background:#f3f4f6;color:#374151}
+.btn-green{background:#10b981;color:#fff}
+.btn-red{background:#ef4444;color:#fff}
+.input{width:100%;padding:.6rem .8rem;border:1px solid #e5e7eb;border-radius:.5rem;outline:none}
+.input:focus{border-color:#f97316;box-shadow:0 0 0 2px rgba(249,115,22,.15)}
+.badge{padding:.2rem .6rem;border-radius:999px;font-size:.75rem;font-weight:600}
+.badge-pending{background:#fef3c7;color:#92400e}
+.badge-approved{background:#d1fae5;color:#065f46}
+.badge-rejected{background:#fee2e2;color:#991b1b}
+.modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;z-index:50;padding:1rem}
+.modal{background:#fff;border-radius:1rem;max-width:900px;width:100%;max-height:90vh;overflow:auto;padding:1.5rem}
+.table{width:100%;border-collapse:collapse}
+.table th,.table td{padding:.6rem .8rem;border-bottom:1px solid #f3f4f6;text-align:left;font-size:.9rem}
+.table th{background:#fff7ed;color:#9a3412;font-weight:600}
+.stat{display:flex;flex-direction:column;gap:.25rem}
+.stat-val{font-size:1.6rem;font-weight:700;color:#1f2937}
+.stat-label{font-size:.8rem;color:#6b7280}
+@media(max-width:768px){.sidebar{position:fixed;left:-260px;z-index:40;height:100vh}.sidebar.open{left:0}}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+// ===================== DATA LAYER (localStorage) =====================
+const DB = {
+  get(k){try{return JSON.parse(localStorage.getItem('emp_'+k))}catch{return null}},
+  set(k,v){localStorage.setItem('emp_'+k,JSON.stringify(v))},
+  del(k){localStorage.removeItem('emp_'+k)}
+};
+function uid(){return 'id_'+Date.now()+'_'+Math.random().toString(36).slice(2,8)}
+function now(){return new Date().toISOString()}
+function phTime(d){return new Date(d).toLocaleString('en-PH',{timeZone:'Asia/Manila'})}
+function peso(n){return '₱'+Number(n||0).toLocaleString('en-PH',{minimumFractionDigits:2,maximumFractionDigits:2})}
+
+// Seed owner account
+function seed(){
+  if(!DB.get('users')){
+    const owner={id:uid(),email:'owner@empanada.com',password:'owner123',role:'owner',name:'Owner',active:true,createdAt:now()};
+    DB.set('users',[owner]);
+    DB.set('staff',[]);
+    DB.set('reports',[]);
+    DB.set('messages',[]);
+    DB.set('activity',[]);
+    DB.set('expenses',[]);
+    DB.set('petty',[]);
+  }
+}
+seed();
+
+function users(){return DB.get('users')||[]}
+function setUsers(u){DB.set('users',u)}
+function staff(){return DB.get('staff')||[]}
+function setStaff(s){DB.set('staff',s)}
+function reports(){return DB.get('reports')||[]}
+function setReports(r){DB.set('reports',r)}
+function messages(){return DB.get('messages')||[]}
+function setMessages(m){DB.set('messages',m)}
+function activity(){return DB.get('activity')||[]}
+function setActivity(a){DB.set('activity',a)}
+function logActivity(who,action,details){const a=activity();a.unshift({id:uid(),who,action,details,time:now()});setActivity(a.slice(0,500))}
+
+let session=DB.get('session'); // {userId}
+function currentUser(){return session?users().find(u=>u.id===session.userId):null}
+function isOwner(){const u=currentUser();return u&&u.role==='owner'}
+
+// ===================== APP STATE =====================
+const app=document.getElementById('app');
+let route='login';
+let view='dashboard';
+let charts={};
+
+function render(){app.innerHTML=''; if(!currentUser()){renderLogin();return;} if(isOwner())renderOwner();else renderStaff();}
+function setView(v){view=v;render();}
+
+// ===================== LOGIN =====================
+function renderLogin(){
+  app.innerHTML=`
+  <div class="min-h-screen flex items-center justify-center" style="background:linear-gradient(135deg,#fff7ed,#fed7aa)">
+    <div class="card w-full max-w-md">
+      <div class="text-center mb-6">
+        <div class="text-5xl mb-2">🥟</div>
+        <h1 class="text-2xl font-bold text-orange-600">Empanada Business</h1>
+        <p class="text-black text-sm">Monitoring & Sales Tracking System</p>
+      </div>
+      <div class="space-y-4">
+        <input id="email" class="input" placeholder="Email" value="owner@empanada.com"/>
+        <input id="pass" type="password" class="input" placeholder="Password" value="owner123"/>
+        <button class="btn btn-orange w-full justify-center" onclick="doLogin()">Sign In</button>
+        <p class="text-xs text-gray-400 text-center">Demo owner: owner@empanada.com / owner123</p>
+        <p class="text-xs text-center"><button class="text-orange-600 font-semibold" onclick="showForgot()">Forgot password?</button> &nbsp;|&nbsp; No account? <button class="text-orange-600 font-semibold" onclick="showRegister()">Create an account</button></p>
+      </div>
+    </div>
+  </div>`;
+}
+function doLogin(){
+  const e=document.getElementById('email').value.trim();
+  const p=document.getElementById('pass').value;
+  const u=users().find(x=>x.email===e&&x.password===p&&x.active!==false);
+  if(!u){alert('Invalid credentials');return;}
+  session={userId:u.id};DB.set('session',session);
+  logActivity(u.name||u.email,'login','User signed in');
+  render();
+}
+function showRegister(){
+  const m=document.createElement('div');m.className='modal-bg';m.innerHTML=`<div class="modal"><h3 class="font-bold mb-3">Create Account</h3>
+  <div class="space-y-3">
+    <input id="rn" class="input" placeholder="Full Name"/>
+    <input id="re" class="input" placeholder="Email"/>
+    <input id="rp" type="password" class="input" placeholder="Password"/>
+    <select id="rr" class="input"><option value="staff">Staff</option><option value="owner">Owner (only if none exists)</option></select>
+    <div class="flex gap-2 justify-end"><button class="btn btn-gray" onclick="this.closest('.modal-bg').remove()">Cancel</button><button class="btn btn-orange" onclick="doRegister()">Create</button></div>
+  </div></div>`;
+  document.body.appendChild(m);
+}
+function doRegister(){
+  const name=document.getElementById('rn').value.trim();
+  const email=document.getElementById('re').value.trim();
+  const pass=document.getElementById('rp').value;
+  const role=document.getElementById('rr').value;
+  if(!name||!email||!pass){alert('Fill all fields');return;}
+  const u=users();
+  if(u.find(x=>x.email===email)){alert('Email already exists');return;}
+  if(role==='owner' && u.some(x=>x.role==='owner')){alert('An owner account already exists');return;}
+  const id=uid();
+  u.push({id,email,password:pass,role,name,active:true,createdAt:now()});
+  setUsers(u);
+  if(role==='staff'){const s=staff();s.push({id,name,email,createdAt:now(),active:true});setStaff(s);}
+  logActivity(name,'register','New '+role+' account created');
+  alert('Account created. You can now sign in.');
+  document.querySelector('.modal-bg').remove();
+}
+function showForgot(){
+  const m=document.createElement('div');m.className='modal-bg';m.innerHTML=`<div class="modal"><h3 class="font-bold mb-3">Reset Password</h3>
+  <div class="space-y-3">
+    <input id="fe" class="input" placeholder="Your email"/>
+    <input id="fp" type="password" class="input" placeholder="New password"/>
+    <input id="fp2" type="password" class="input" placeholder="Confirm new password"/>
+    <div class="flex gap-2 justify-end"><button class="btn btn-gray" onclick="this.closest('.modal-bg').remove()">Cancel</button><button class="btn btn-orange" onclick="doForgot()">Reset</button></div>
+  </div></div>`;
+  document.body.appendChild(m);
+}
+function doForgot(){
+  const email=document.getElementById('fe').value.trim();
+  const p1=document.getElementById('fp').value;
+  const p2=document.getElementById('fp2').value;
+  if(!email||!p1){alert('Fill all fields');return;}
+  if(p1!==p2){alert('Passwords do not match');return;}
+  const u=users();const x=u.find(y=>y.email===email);
+  if(!x){alert('No account found with that email');return;}
+  x.password=p1;setUsers(u);
+  logActivity(x.name||email,'reset_password','Password reset');
+  alert('Password updated. You can now sign in.');
+  document.querySelector('.modal-bg').remove();
+}
+function logout(){const u=currentUser();logActivity(u.name||u.email,'logout','User signed out');session=null;DB.del('session');render();}
+
+// ===================== OWNER LAYOUT =====================
+function ownerNav(){
+  const items=[['dashboard','Dashboard','fa-chart-line'],['dailysales','Daily Sales','fa-receipt'],['staff','Staff Management','fa-users'],['eggs','Egg Inventory','fa-egg'],['expenses','Expenses','fa-money-bill'],['petty','Petty Cash','fa-wallet'],['gcash','GCash Transactions','fa-mobile-screen'],['reports','Reports','fa-file-lines'],['messages','Messages','fa-comments'],['activity','Activity Logs','fa-clock-rotate-left'],['settings','Settings','fa-gear']];
+  return items.map(([k,l,i])=>`<button onclick="setView('${k}')" class="w-full text-left px-4 py-2.5 rounded-lg flex items-center gap-3 ${view===k?'bg-orange-100 text-orange-700 font-semibold':'text-gray-600 hover:bg-gray-100'}"><i class="fas ${i} w-5"></i>${l}</button>`).join('');
+}
+function staffNav(){
+  const items=[['dashboard','Dashboard','fa-chart-line'],['newsale','New Sales Record','fa-plus'],['eggs','Egg Inventory','fa-egg'],['expenses','Expenses','fa-money-bill'],['petty','Petty Cash','fa-wallet'],['gcash','GCash Proof','fa-mobile-screen'],['myreports','My Reports','fa-file-lines'],['messages','Messages','fa-comments'],['myactivity','My Activity','fa-clock-rotate-left']];
+  return items.map(([k,l,i])=>`<button onclick="setView('${k}')" class="w-full text-left px-4 py-2.5 rounded-lg flex items-center gap-3 ${view===k?'bg-orange-100 text-orange-700 font-semibold':'text-gray-600 hover:bg-gray-100'}"><i class="fas ${i} w-5"></i>${l}</button>`).join('');
+}
+function layout(nav, content){
+  return `
+  <div class="flex min-h-screen">
+    <aside id="sidebar" class="sidebar w-64 bg-white border-r p-4 flex flex-col">
+      <div class="flex items-center gap-2 mb-6"><span class="text-2xl">🥟</span><div><div class="font-bold text-orange-600">Empanada</div><div class="text-xs text-gray-400">Business Monitor</div></div></div>
+      <nav class="flex-1 space-y-1">${nav}</nav>
+      <button onclick="logout()" class="btn btn-gray w-full justify-center mt-4"><i class="fas fa-sign-out-alt"></i> Logout</button>
+    </aside>
+    <main class="flex-1 p-4 md:p-6 overflow-auto">
+      <div class="md:hidden mb-4"><button onclick="document.getElementById('sidebar').classList.toggle('open')" class="btn btn-gray"><i class="fas fa-bars"></i></button></div>
+      <div class="mb-4 flex items-center justify-between">
+        <div>
+          <h2 class="text-xl font-bold text-gray-800">${viewLabel(view)}</h2>
+          <p class="text-sm text-gray-500">${currentUser().name||currentUser().email} • ${isOwner()?'Owner':'Staff'}</p>
+        </div>
+      </div>
+      ${content}
+    </main>
+  </div>`;
+}
+function viewLabel(v){const m={'dashboard':'Dashboard','dailysales':'Daily Sales','staff':'Staff Management','eggs':'Egg Inventory','expenses':'Expenses','petty':'Petty Cash','gcash':'GCash Transactions','reports':'Reports','messages':'Messages','activity':'Activity Logs','settings':'Settings','newsale':'New Sales Record','myreports':'My Reports','myactivity':'My Activity'};return m[v]||v;}
+
+function renderOwner(){app.innerHTML=layout(ownerNav(), ownerContent());attachCharts();}
+function renderStaff(){app.innerHTML=layout(staffNav(), staffContent());attachCharts();}
+
+// ===================== COMPUTATIONS =====================
+const REG_PRICE=120, VEG_PRICE=100;
+function calcReport(r){
+  const regSales=(r.regQty||0)*REG_PRICE;
+  const vegSales=(r.vegQty||0)*VEG_PRICE;
+  const gross=regSales+vegSales;
+  const discounts=r.discount||0;
+  const otherDed=r.otherDed||0;
+  const net=gross-discounts-otherDed;
+  const cash=r.cash||0;
+  const gcash=r.gcash||0;
+  const coll=cash+gcash;
+  const diff=coll-net;
+  const exp=(r.expenses||[]).reduce((s,e)=>s+(e.amount||0),0);
+  const income=net-exp;
+  const eggsAdded=(r.eggTrays||0)*30;
+  const eggsAvail=(r.eggStart||0)+eggsAdded;
+  const eggsRem=eggsAvail-(r.eggUsed||0)-(r.eggWasted||0);
+  const pcRem=(r.pcBegin||0)+(r.pcAdd||0)-(r.pcUsed||0);
+  return {regSales,vegSales,gross,net,cash,gcash,coll,diff,exp,income,eggsAdded,eggsAvail,eggsRem,pcRem};
+}
+
+// ===================== OWNER CONTENT =====================
+function ownerContent(){
+  switch(view){
+    case 'dashboard': return ownerDashboard();
+    case 'dailysales': return ownerDailySales();
+    case 'staff': return ownerStaff();
+    case 'eggs': return ownerEggs();
+    case 'expenses': return ownerExpenses();
+    case 'petty': return ownerPetty();
+    case 'gcash': return ownerGcash();
+    case 'reports': return ownerReports();
+    case 'messages': return ownerMessages();
+    case 'activity': return ownerActivity();
+    case 'settings': return ownerSettings();
+    default: return ownerDashboard();
+  }
+}
+function ownerDashboard(){
+  const rs=reports();
+  const today=new Date().toISOString().slice(0,10);
+  const todayReports=rs.filter(r=>r.date===today);
+  const agg=todayReports.reduce((a,r)=>{const c=calcReport(r);a.gross+=c.gross;a.net+=c.net;a.cash+=c.cash;a.gcash+=c.gcash;a.exp+=c.exp;a.income+=c.income;a.empanadas+=(r.regQty||0)+(r.vegQty||0);a.waste+=(r.eggWasted||0);return a;},{gross:0,net:0,cash:0,gcash:0,exp:0,income:0,empanadas:0,waste:0});
+  const pending=rs.filter(r=>r.status==='pending').length;
+  const eggsRem = todayReports.length? calcReport(todayReports[todayReports.length-1]).eggsRem : (staff().length?0:0);
+  return `
+  <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+    ${statCard('Today Gross Sales',peso(agg.gross),'fa-peso-sign','orange')}
+    ${statCard('Today Net Sales',peso(agg.net),'fa-chart-line','green')}
+    ${statCard('Cash Collections',peso(agg.cash),'fa-money-bill','blue')}
+    ${statCard('GCash Collections',peso(agg.gcash),'fa-mobile-screen','purple')}
+    ${statCard('Total Expenses',peso(agg.exp),'fa-receipt','red')}
+    ${statCard('Net Income',peso(agg.income),'fa-coins','emerald')}
+    ${statCard('Empanadas Sold',agg.empanadas,'fa-utensils','amber')}
+    ${statCard('Remaining Eggs',eggsRem,'fa-egg','yellow')}
+    ${statCard('Total Wastage (eggs)',agg.waste,'fa-trash','rose')}
+    ${statCard('Pending Reports',pending,'fa-clock','gray')}
+  </div>
+  <div class="grid md:grid-cols-2 gap-4 mb-4">
+    <div class="card"><h3 class="font-semibold mb-2">Daily Sales (Last 7 days)</h3><canvas id="chartDaily" height="220"></canvas></div>
+    <div class="card"><h3 class="font-semibold mb-2">Cash vs GCash</h3><canvas id="chartPay" height="220"></canvas></div>
+    <div class="card"><h3 class="font-semibold mb-2">Expenses Breakdown</h3><canvas id="chartExp" height="220"></canvas></div>
+    <div class="card"><h3 class="font-semibold mb-2">Regular vs Vegetarian</h3><canvas id="chartType" height="220"></canvas></div>
+  </div>
+  <div class="card">
+    <h3 class="font-semibold mb-2">Recent Reports</h3>
+    ${reportTable(rs.slice(0,8))}
+  </div>`;
+}
+function statCard(label,val,icon,color){
+  return `<div class="card stat"><div class="flex justify-between items-start"><div><div class="stat-val">${val}</div><div class="stat-label">${label}</div></div><i class="fas ${icon} text-${color}-500 text-xl"></i></div></div>`;
+}
+function reportTable(list){
+  if(!list.length) return '<p class="text-gray-400 text-sm">No reports yet.</p>';
+  return `<div class="overflow-x-auto"><table class="table"><thead><tr><th>Date</th><th>Staff</th><th>Reg</th><th>Veg</th><th>Gross</th><th>Discounts</th><th>Cash</th><th>GCash</th><th>Expenses</th><th>Net Income</th><th>Status</th><th>Actions</th></tr></thead><tbody>`+
+  list.map(r=>{const c=calcReport(r);const st=staff().find(s=>s.id===r.staffId);return `<tr>
+    <td>${r.date}</td><td>${st?st.name:r.staffName||'-'}</td><td>${r.regQty||0}</td><td>${r.vegQty||0}</td><td>${peso(c.gross)}</td><td>${peso(r.discount||0)}</td><td>${peso(c.cash)}</td><td>${peso(c.gcash)}</td><td>${peso(c.exp)}</td><td>${peso(c.income)}</td><td><span class="badge badge-${r.status}">${r.status}</span></td>
+    <td class="space-x-1">
+      <button class="btn btn-gray text-xs" onclick="viewReport('${r.id}')"><i class="fas fa-eye"></i></button>
+      ${isOwner()?`<button class="btn btn-green text-xs" onclick="approveReport('${r.id}')">Approve</button>
+      <button class="btn btn-red text-xs" onclick="rejectReport('${r.id}')">Reject</button>`:''}
+    </td></tr>`}).join('')+`</tbody></table></div>`;
+}
+
+function attachCharts(){
+  // Daily sales last 7 days
+  const canvas=document.getElementById('chartDaily');
+  if(canvas){
+    const days=[];for(let i=6;i>=0;i--){const d=new Date();d.setDate(d.getDate()-i);days.push(d.toISOString().slice(0,10));}
+    const data=days.map(d=>reports().filter(r=>r.date===d).reduce((s,r)=>s+calcReport(r).gross,0));
+    new Chart(canvas,{type:'bar',data:{labels:days.map(d=>d.slice(5)),datasets:[{label:'Gross Sales',data,backgroundColor:'#f97316'}]},options:{responsive:true,plugins:{legend:{display:false}}}});
+  }
+  const c2=document.getElementById('chartPay');
+  if(c2){const cash=reports().reduce((s,r)=>s+calcReport(r).cash,0);const gc=reports().reduce((s,r)=>s+calcReport(r).gcash,0);new Chart(c2,{type:'doughnut',data:{labels:['Cash','GCash'],datasets:[{data:[cash,gc],backgroundColor:['#10b981','#8b5cf6']}]},options:{responsive:true}});}
+  const c3=document.getElementById('chartExp');
+  if(c3){const cats={};reports().forEach(r=>(r.expenses||[]).forEach(e=>{cats[e.category||'Other']=(cats[e.category||'Other']||0)+(e.amount||0)}));new Chart(c3,{type:'pie',data:{labels:Object.keys(cats),datasets:[{data:Object.values(cats),backgroundColor:['#f97316','#10b981','#3b82f6','#8b5cf6','#ec4899','#f59e0b','#6b7280']}]},options:{responsive:true}});}
+  const c4=document.getElementById('chartType');
+  if(c4){const reg=reports().reduce((s,r)=>s+(r.regQty||0),0);const veg=reports().reduce((s,r)=>s+(r.vegQty||0),0);new Chart(c4,{type:'bar',data:{labels:['Regular','Vegetarian'],datasets:[{data:[reg*120,veg*100],backgroundColor:['#f97316','#10b981']}]},options:{responsive:true,plugins:{legend:{display:false}}}});}
+}
+
+// ===================== OWNER PAGES =====================
+function ownerDailySales(){
+  return `<div class="card"><h3 class="font-semibold mb-3">All Daily Sales Reports</h3>${reportTable(reports())}</div>`;
+}
+function ownerStaff(){
+  const s=staff();
+  return `
+  <div class="card mb-4">
+    <div class="flex justify-between items-center mb-3"><h3 class="font-semibold">Staff Management</h3><button class="btn btn-orange" onclick="openStaffModal()">+ Add Staff</button></div>
+    <div class="overflow-x-auto"><table class="table"><thead><tr><th>Photo</th><th>Name</th><th>Email</th><th>Status</th><th>Created</th><th>Actions</th></tr></thead><tbody>
+    ${s.map(x=>`<tr><td><img src="${x.photo||'https://ui-avatars.com/api/?name='+encodeURIComponent(x.name)+'&background=f97316&color=fff'}" class="w-10 h-10 rounded-full object-cover border"/></td><td>${x.name}</td><td>${x.email}</td><td>${x.active?'Active':'Inactive'}</td><td>${phTime(x.createdAt)}</td><td class="space-x-1">
+      <button class="btn btn-gray text-xs" onclick="uploadStaffPhoto('${x.id}')"><i class="fas fa-camera"></i></button>
+      <button class="btn btn-gray text-xs" onclick="toggleStaff('${x.id}')">${x.active?'Deactivate':'Activate'}</button>
+      <button class="btn btn-red text-xs" onclick="deleteStaff('${x.id}')">Delete</button>
+    </td></tr>`).join('')||'<tr><td colspan="6" class="text-gray-400">No staff yet</td></tr>'}
+    </tbody></table></div>
+  </div>`;
+}
+function openStaffModal(){
+  const m=document.createElement('div');m.className='modal-bg';m.innerHTML=`<div class="modal"><h3 class="font-bold mb-3">Add Staff</h3>
+  <div class="space-y-3">
+    <div class="flex items-center gap-3"><img id="staffPhotoPreview" src="https://ui-avatars.com/api/?name=Staff&background=f97316&color=fff" class="w-16 h-16 rounded-full object-cover border"/><input type="file" accept="image/*" onchange="previewStaffPhoto(this)"/></div>
+    <input id="sn" class="input" placeholder="Full Name"/>
+    <input id="se" class="input" placeholder="Email"/>
+    <input id="sp" class="input" type="password" placeholder="Password"/>
+    <div class="flex gap-2 justify-end"><button class="btn btn-gray" onclick="this.closest('.modal-bg').remove()">Cancel</button><button class="btn btn-orange" onclick="saveStaff()">Save</button></div>
+  </div></div>`;
+  document.body.appendChild(m);
+}
+function previewStaffPhoto(inp){
+  const f=inp.files[0];if(!f)return;
+  const r=new FileReader();r.onload=e=>{document.getElementById('staffPhotoPreview').src=e.target.result;document.getElementById('staffPhotoPreview').dataset.photo=e.target.result;};
+  r.readAsDataURL(f);
+}
+function saveStaff(){
+  const name=document.getElementById('sn').value.trim();
+  const email=document.getElementById('se').value.trim();
+  const pass=document.getElementById('sp').value;
+  if(!name||!email||!pass){alert('Fill all fields');return;}
+  const u=users(); if(u.find(x=>x.email===email)){alert('Email exists');return;}
+  const photo=document.getElementById('staffPhotoPreview').dataset.photo||'';
+  const id=uid();
+  u.push({id,email,password:pass,role:'staff',name,photo,active:true,createdAt:now()});
+  setUsers(u);
+  const s=staff();s.push({id,name,email,photo,createdAt:now(),active:true});setStaff(s);
+  logActivity(currentUser().name,'create_staff','Created staff '+name);
+  document.querySelector('.modal-bg').remove();
+  render();
+}
+function uploadStaffPhoto(id){
+  const inp=document.createElement('input');inp.type='file';inp.accept='image/*';
+  inp.onchange=e=>{
+    const f=e.target.files[0];if(!f)return;
+    const r=new FileReader();r.onload=ev=>{
+      const u=users();const x=u.find(y=>y.id===id);if(x){x.photo=ev.target.result;setUsers(u);}
+      const s=staff();const z=s.find(y=>y.id===id);if(z){z.photo=ev.target.result;setStaff(s);}
+      render();
+    };r.readAsDataURL(f);
+  };
+  inp.click();
+}
+function toggleStaff(id){const u=users();const x=u.find(y=>y.id===id);if(x){x.active=!x.active;setUsers(u);}const s=staff();const z=s.find(y=>y.id===id);if(z){z.active=!z.active;setStaff(s);}render();}
+function deleteStaff(id){if(!confirm('Delete staff?'))return;const u=users().filter(x=>x.id!==id);setUsers(u);setStaff(staff().filter(x=>x.id!==id));logActivity(currentUser().name,'delete_staff','Deleted staff '+id);render();}
+
+function ownerEggs(){
+  const rs=reports();
+  return `<div class="card"><h3 class="font-semibold mb-3">Egg Inventory Monitoring (All)</h3>
+  <div class="overflow-x-auto"><table class="table"><thead><tr><th>Date</th><th>Staff</th><th>Start</th><th>Trays</th><th>Added</th><th>Used</th><th>Wasted</th><th>Remaining</th></tr></thead><tbody>
+  ${rs.map(r=>{const c=calcReport(r);const st=staff().find(s=>s.id===r.staffId);return `<tr><td>${r.date}</td><td>${st?st.name:'-'}</td><td>${r.eggStart||0}</td><td>${r.eggTrays||0}</td><td>${c.eggsAdded}</td><td>${r.eggUsed||0}</td><td>${r.eggWasted||0}</td><td class="${c.eggsRem<0?'text-red-600 font-bold':''}">${c.eggsRem}</td></tr>`}).join('')||'<tr><td colspan="8" class="text-gray-400">No data</td></tr>'}
+  </tbody></table></div></div>`;
+}
+function ownerExpenses(){
+  const all=[];reports().forEach(r=>(r.expenses||[]).forEach(e=>all.push({...e,reportDate:r.date,staffName:r.staffName})));
+  return `<div class="card"><h3 class="font-semibold mb-3">All Expenses</h3>
+  <div class="overflow-x-auto"><table class="table"><thead><tr><th>Date</th><th>Staff</th><th>Name</th><th>Category</th><th>Amount</th><th>Description</th></tr></thead><tbody>
+  ${all.map(e=>`<tr><td>${e.reportDate}</td><td>${e.staffName||'-'}</td><td>${e.name}</td><td>${e.category}</td><td>${peso(e.amount)}</td><td>${e.desc||''}</td></tr>`).join('')||'<tr><td colspan="6" class="text-gray-400">No expenses</td></tr>'}
+  </tbody></table></div></div>`;
+}
+function ownerPetty(){
+  const all=[];reports().forEach(r=>all.push({date:r.date,begin:r.pcBegin||0,add:r.pcAdd||0,used:r.pcUsed||0,desc:r.pcDesc||'',rem:calcReport(r).pcRem,staff:r.staffName}));
+  return `<div class="card"><h3 class="font-semibold mb-3">Petty Cash History</h3>
+  <div class="overflow-x-auto"><table class="table"><thead><tr><th>Date</th><th>Staff</th><th>Begin</th><th>Added</th><th>Used</th><th>Remaining</th><th>Description</th></tr></thead><tbody>
+  ${all.map(p=>`<tr><td>${p.date}</td><td>${p.staff||'-'}</td><td>${peso(p.begin)}</td><td>${peso(p.add)}</td><td>${peso(p.used)}</td><td>${peso(p.rem)}</td><td>${p.desc}</td></tr>`).join('')||'<tr><td colspan="7" class="text-gray-400">No data</td></tr>'}
+  </tbody></table></div></div>`;
+}
+function ownerGcash(){
+  const all=[];reports().forEach(r=>(r.gcashProofs||[]).forEach(g=>all.push({...g,reportDate:r.date,staff:r.staffName})));
+  return `<div class="card"><h3 class="font-semibold mb-3">GCash Transactions</h3>
+  <div class="overflow-x-auto"><table class="table"><thead><tr><th>Date</th><th>Staff</th><th>Amount</th><th>Reference</th><th>GCash Date</th><th>Notes</th></tr></thead><tbody>
+  ${all.map(g=>`<tr><td>${g.reportDate}</td><td>${g.staff||'-'}</td><td>${peso(g.amount)}</td><td>${g.ref||''}</td><td>${g.gdate||''}</td><td>${g.notes||''}</td></tr>`).join('')||'<tr><td colspan="6" class="text-gray-400">No GCash records</td></tr>'}
+  </tbody></table></div></div>`;
+}
+function ownerReports(){
+  return `<div class="card">
+    <div class="flex flex-wrap gap-2 mb-3">
+      <button class="btn btn-orange" onclick="exportCSV()">Export CSV</button>
+      <button class="btn btn-gray" onclick="exportPDF()">Export PDF</button>
+    </div>
+    ${reportTable(reports())}
+  </div>`;
+}
+function exportCSV(){
+  const rows=[['Date','Staff','Reg','Veg','Gross','Discounts','Cash','GCash','Expenses','Net Income','Status']];
+  reports().forEach(r=>{const c=calcReport(r);const st=staff().find(s=>s.id===r.staffId);rows.push([r.date,st?st.name:'-',r.regQty||0,r.vegQty||0,c.gross.toFixed(2),(r.discount||0).toFixed(2),c.cash.toFixed(2),c.gcash.toFixed(2),c.exp.toFixed(2),c.income.toFixed(2),r.status]);});
+  const csv=rows.map(r=>r.join(',')).join('\n');
+  const a=document.createElement('a');a.href='data:text/csv;charset=utf-8,'+encodeURIComponent(csv);a.download='empanada_reports.csv';a.click();
+}
+function exportPDF(){
+  const {jsPDF}=window.jspdf;const doc=new jsPDF();
+  doc.text('Empanada Business Report',14,15);
+  const rows=reports().map(r=>{const c=calcReport(r);const st=staff().find(s=>s.id===r.staffId);return [r.date,st?st.name:'-',r.regQty||0,r.vegQty||0,peso(c.gross),peso(r.discount||0),peso(c.cash),peso(c.gcash),peso(c.exp),peso(c.income),r.status];});
+  doc.autoTable({head:[['Date','Staff','Reg','Veg','Gross','Disc','Cash','GCash','Exp','Net','Status']],body:rows,startY:20,styles:{fontSize:7}});
+  doc.save('empanada_reports.pdf');
+}
+function ownerMessages(){
+  const msgs=messages();
+  return `<div class="card">
+    <div class="flex justify-between items-center mb-3"><h3 class="font-semibold">Messages</h3><button class="btn btn-orange" onclick="openMsgModal()">+ New Message</button></div>
+    <div class="space-y-2">
+    ${msgs.map(m=>`<div class="border rounded-lg p-3 ${m.read?'':'bg-orange-50'}">
+      <div class="flex justify-between text-sm"><span class="font-semibold">${m.fromName} → ${m.toName}</span><span class="text-gray-400">${phTime(m.time)}</span></div>
+      <p class="mt-1">${m.text}</p>
+      ${m.reportId?`<p class="text-xs text-gray-400 mt-1">Related report: ${m.reportId}</p>`:''}
+    </div>`).join('')||'<p class="text-gray-400">No messages</p>'}
+    </div>
+  </div>`;
+}
+function openMsgModal(){
+  const s=staff();
+  const m=document.createElement('div');m.className='modal-bg';m.innerHTML=`<div class="modal"><h3 class="font-bold mb-3">Send Message to Staff</h3>
+  <div class="space-y-3">
+    <select id="mt" class="input">${s.map(x=>`<option value="${x.id}">${x.name}</option>`).join('')}</select>
+    <textarea id="mtxt" class="input" rows="4" placeholder="Message..."></textarea>
+    <div class="flex gap-2 justify-end"><button class="btn btn-gray" onclick="this.closest('.modal-bg').remove()">Cancel</button><button class="btn btn-orange" onclick="sendMsg()">Send</button></div>
+  </div></div>`;
+  document.body.appendChild(m);
+}
+function sendMsg(){
+  const toId=document.getElementById('mt').value;
+  const text=document.getElementById('mtxt').value.trim();
+  if(!text){alert('Enter message');return;}
+  const to=staff().find(s=>s.id===toId);
+  const msgs=messages();msgs.unshift({id:uid(),fromId:currentUser().id,fromName:currentUser().name,toId,toName:to?to.name:'',text,time:now(),read:false});setMessages(msgs);
+  logActivity(currentUser().name,'send_message','Sent message to '+(to?to.name:''));
+  document.querySelector('.modal-bg').remove();render();
+}
+function ownerActivity(){
+  const a=activity();
+  return `<div class="card"><h3 class="font-semibold mb-3">Activity Logs</h3>
+  <div class="space-y-2 max-h-96 overflow-auto">
+  ${a.map(x=>`<div class="border-b py-2 text-sm"><span class="font-semibold">${x.who}</span> <span class="text-gray-500">${x.action}</span> — ${x.details} <span class="text-gray-400 float-right">${phTime(x.time)}</span></div>`).join('')||'<p class="text-gray-400">No activity</p>'}
+  </div></div>`;
+}
+function ownerSettings(){
+  return `<div class="card"><h3 class="font-semibold mb-3">Settings</h3>
+  <p class="text-sm text-gray-500">Owner account: ${currentUser().email}</p>
+  <p class="text-sm text-gray-500 mt-2">Prices: Regular ₱120, Vegetarian ₱100. Eggs per tray: 30. Timezone: Asia/Manila.</p>
+  <p class="text-sm text-gray-500 mt-2">Data is stored in browser localStorage for this demo. Connect Supabase for production.</p>
+  </div>`;
+}
+
+// ===================== STAFF CONTENT =====================
+function staffContent(){
+  switch(view){
+    case 'dashboard': return staffDashboard();
+    case 'newsale': return staffNewSale();
+    case 'eggs': return staffEggs();
+    case 'expenses': return staffExpenses();
+    case 'petty': return staffPetty();
+    case 'gcash': return staffGcash();
+    case 'myreports': return staffMyReports();
+    case 'messages': return staffMessages();
+    case 'myactivity': return staffMyActivity();
+    default: return staffDashboard();
+  }
+}
+function staffDashboard(){
+  const u=currentUser();
+  const my=reports().filter(r=>r.staffId===u.id);
+  const today=new Date().toISOString().slice(0,10);
+  const todayR=my.find(r=>r.date===today);
+  const c=todayR?calcReport(todayR):null;
+  const msgs=messages().filter(m=>m.toId===u.id&&!m.read).length;
+  return `
+  <div class="card mb-4"><h2 class="text-lg font-bold">Welcome, ${u.name}!</h2><p class="text-sm text-gray-500">Today: ${today}</p></div>
+  ${todayR?`
+  <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+    ${statCard('Regular Sales',peso(c.regSales),'fa-utensils','orange')}
+    ${statCard('Vegetarian Sales',peso(c.vegSales),'fa-leaf','green')}
+    ${statCard('Gross Sales',peso(c.gross),'fa-chart-line','blue')}
+    ${statCard('Net Sales',peso(c.net),'fa-coins','emerald')}
+    ${statCard('Cash',peso(c.cash),'fa-money-bill','green')}
+    ${statCard('GCash',peso(c.gcash),'fa-mobile-screen','purple')}
+    ${statCard('Expenses',peso(c.exp),'fa-receipt','red')}
+    ${statCard('Remaining Eggs',c.eggsRem,'fa-egg','yellow')}
+  </div>
+  <div class="card mb-4"><p>Status: <span class="badge badge-${todayR.status}">${todayR.status}</span> ${todayR.status==='rejected'?'— check messages for corrections':''}</p></div>`:`<div class="card mb-4"><p class="text-gray-500">No report for today yet. <button class="btn btn-orange ml-2" onclick="setView('newsale')">Create New Sales Record</button></p></div>`}
+  <div class="card"><h3 class="font-semibold mb-2">Unread Messages: ${msgs}</h3><button class="btn btn-gray" onclick="setView('messages')">View Messages</button></div>`;
+}
+
+// New sale form
+let currentReport=null;
+function staffNewSale(){
+  const u=currentUser();
+  const today=new Date().toISOString().slice(0,10);
+  const existing=reports().find(r=>r.staffId===u.id&&r.date===today&&r.status!=='approved');
+  if(existing&&!currentReport) currentReport=existing;
+  if(!currentReport) currentReport={id:uid(),staffId:u.id,staffName:u.name,date:today,status:'draft',regQty:0,vegQty:0,discount:0,otherDed:0,cash:0,gcash:0,eggStart:0,eggTrays:0,eggUsed:0,eggWasted:0,eggNotes:'',pcBegin:0,pcAdd:0,pcUsed:0,pcDesc:'',pcNotes:'',expenses:[],gcashProofs:[],notes:'',createdAt:now()};
+  const r=currentReport;
+  const c=calcReport(r);
+  return `
+  <div class="card mb-4">
+    <h3 class="font-semibold mb-3">New Daily Sales Record — ${r.date}</h3>
+    <div class="grid md:grid-cols-2 gap-4">
+      <div>
+        <h4 class="font-semibold text-orange-600 mb-2">A. Empanada Sales</h4>
+        <label class="text-sm">Regular Empanadas Sold (₱120)</label>
+        <input type="number" class="input mb-2" value="${r.regQty}" oninput="currentReport.regQty=+this.value;refreshSale()"/>
+        <label class="text-sm">Vegetarian Empanadas Sold (₱100)</label>
+        <input type="number" class="input mb-2" value="${r.vegQty}" oninput="currentReport.vegQty=+this.value;refreshSale()"/>
+        <div class="bg-orange-50 rounded p-2 text-sm">
+          <div>Regular Sales: ${peso(c.regSales)}</div>
+          <div>Vegetarian Sales: ${peso(c.vegSales)}</div>
+          <div class="font-bold">Gross Sales: ${peso(c.gross)}</div>
+        </div>
+      </div>
+      <div>
+        <h4 class="font-semibold text-orange-600 mb-2">B. Egg Inventory</h4>
+        <label class="text-sm">Starting Eggs</label><input type="number" class="input mb-2" value="${r.eggStart}" oninput="currentReport.eggStart=+this.value;refreshSale()"/>
+        <label class="text-sm">Egg Trays Received</label><input type="number" class="input mb-2" value="${r.eggTrays}" oninput="currentReport.eggTrays=+this.value;refreshSale()"/>
+        <label class="text-sm">Eggs Used</label><input type="number" class="input mb-2" value="${r.eggUsed}" oninput="currentReport.eggUsed=+this.value;refreshSale()"/>
+        <label class="text-sm">Wasted Eggs</label><input type="number" class="input mb-2" value="${r.eggWasted}" oninput="currentReport.eggWasted=+this.value;refreshSale()"/>
+        <label class="text-sm">Notes</label><input class="input mb-2" value="${r.eggNotes||''}" oninput="currentReport.eggNotes=this.value"/>
+        <div class="bg-yellow-50 rounded p-2 text-sm">
+          <div>Added: ${c.eggsAdded} | Available: ${c.eggsAvail}</div>
+          <div class="font-bold ${c.eggsRem<0?'text-red-600':''}">Remaining Eggs: ${c.eggsRem}</div>
+          ${c.eggsRem<0?'<div class="text-red-600 text-xs">⚠ Negative egg inventory!</div>':''}
+        </div>
+      </div>
+    </div>
+
+    <h4 class="font-semibold text-orange-600 mt-4 mb-2">C. Sales Deductions</h4>
+    <div class="grid md:grid-cols-3 gap-3">
+      <div><label class="text-sm">Discount Amount</label><input type="number" class="input" value="${r.discount}" oninput="currentReport.discount=+this.value;refreshSale()"/></div>
+      <div><label class="text-sm">Other Deductions</label><input type="number" class="input" value="${r.otherDed}" oninput="currentReport.otherDed=+this.value;refreshSale()"/></div>
+      <div><label class="text-sm">Notes</label><input class="input" value="${r.notes||''}" oninput="currentReport.notes=this.value"/></div>
+    </div>
+    <div class="bg-orange-50 rounded p-2 text-sm mt-2 font-bold">Net Sales: ${peso(c.net)}</div>
+
+    <h4 class="font-semibold text-orange-600 mt-4 mb-2">D. Payment Collection</h4>
+    <div class="grid md:grid-cols-2 gap-3">
+      <div><label class="text-sm">Cash Sales</label><input type="number" class="input" value="${r.cash}" oninput="currentReport.cash=+this.value;refreshSale()"/></div>
+      <div><label class="text-sm">GCash Sales</label><input type="number" class="input" value="${r.gcash}" oninput="currentReport.gcash=+this.value;refreshSale()"/></div>
+    </div>
+    <div class="bg-blue-50 rounded p-2 text-sm mt-2">
+      <div>Total Collections: ${peso(c.coll)} | Difference: ${peso(c.diff)}</div>
+      ${Math.abs(c.diff)>0.01?'<div class="text-red-600 text-xs">⚠ Collections do not match Net Sales!</div>':''}
+    </div>
+
+    <h4 class="font-semibold text-orange-600 mt-4 mb-2">E. Expenses</h4>
+    <div id="expList">${renderExpenses(r)}</div>
+    <button class="btn btn-gray mt-2" onclick="addExpense()">+ Add Expense</button>
+
+    <h4 class="font-semibold text-orange-600 mt-4 mb-2">F. Petty Cash</h4>
+    <div class="grid md:grid-cols-3 gap-3">
+      <div><label class="text-sm">Beginning</label><input type="number" class="input" value="${r.pcBegin}" oninput="currentReport.pcBegin=+this.value;refreshSale()"/></div>
+      <div><label class="text-sm">Additional</label><input type="number" class="input" value="${r.pcAdd}" oninput="currentReport.pcAdd=+this.value;refreshSale()"/></div>
+      <div><label class="text-sm">Used</label><input type="number" class="input" value="${r.pcUsed}" oninput="currentReport.pcUsed=+this.value;refreshSale()"/></div>
+    </div>
+    <label class="text-sm mt-2 block">Description</label><input class="input mb-2" value="${r.pcDesc||''}" oninput="currentReport.pcDesc=this.value"/>
+    <div class="bg-green-50 rounded p-2 text-sm font-bold">Remaining Petty Cash: ${peso(c.pcRem)}</div>
+
+    <h4 class="font-semibold text-orange-600 mt-4 mb-2">GCash Proof (upload image)</h4>
+    <input id="gcashFileInput" type="file" accept="image/*" multiple onchange="handleGcashFiles(this.files); this.value=''"/>
+    <p class="text-xs text-gray-400 mt-1">You can add as many GCash proof images as you need. Select files again to add more.</p>
+    <div id="gcashProofs" class="flex gap-2 flex-wrap mt-2">
+      ${(r.gcashProofs||[]).map((g,i)=>`<div class="relative"><img src="${g.data}" class="w-24 h-24 object-cover rounded border"/><button class="absolute -top-2 -right-2 bg-red-500 text-white rounded-full w-6 h-6 text-xs" onclick="removeGcashProof(${i})">×</button><p class="text-xs text-gray-500 truncate w-24">${g.name}</p></div>`).join('')}
+    </div>
+    <p class="text-sm mt-2 font-semibold text-purple-600">Total GCash proofs: ${(r.gcashProofs||[]).length}</p>
+
+    <div class="flex gap-2 mt-4">
+      <button class="btn btn-gray" onclick="saveDraft()">Save Draft</button>
+      <button class="btn btn-orange" onclick="submitReport()">Submit for Approval</button>
+      <button class="btn btn-red" onclick="cancelSale()">Cancel</button>
+    </div>
+  </div>`;
+}
+function renderExpenses(r){
+  return (r.expenses||[]).map((e,i)=>`<div class="border rounded p-2 mb-2 grid md:grid-cols-5 gap-2">
+    <input class="input" placeholder="Name" value="${e.name||''}" oninput="currentReport.expenses[${i}].name=this.value"/>
+    <select class="input" onchange="currentReport.expenses[${i}].category=this.value">${['Food Ingredients','Packaging','Transportation','Delivery','Supplies','Utilities','Other Expenses'].map(c=>`<option ${e.category===c?'selected':''}>${c}</option>`).join('')}</select>
+    <input type="number" class="input" placeholder="Amount" value="${e.amount||0}" oninput="currentReport.expenses[${i}].amount=+this.value;refreshSale()"/>
+    <input class="input" placeholder="Description" value="${e.desc||''}" oninput="currentReport.expenses[${i}].desc=this.value"/>
+    <button class="btn btn-red text-xs" onclick="removeExpense(${i})">Remove</button>
+  </div>`).join('');
+}
+function addExpense(){currentReport.expenses.push({name:'',category:'Other Expenses',amount:0,desc:''});refreshSale();}
+function removeExpense(i){currentReport.expenses.splice(i,1);refreshSale();}
+function refreshSale(){const u=currentUser();const rs=reports();const idx=rs.findIndex(r=>r.id===currentReport.id);if(idx>=0)rs[idx]=currentReport;setReports(rs);setView('newsale');}
+function saveDraft(){currentReport.status='draft';refreshSale();alert('Draft saved');}
+function submitReport(){
+  // validations
+  const c=calcReport(currentReport);
+  if(c.eggsRem<0){if(!confirm('Egg inventory negative. Submit anyway?'))return;}
+  if(Math.abs(c.diff)>0.01){if(!confirm('Collections do not match Net Sales. Submit anyway?'))return;}
+  if(!currentReport.gcashProofs||currentReport.gcashProofs.length===0){if(currentReport.gcash>0){if(!confirm('GCash >0 but no proof uploaded. Submit anyway?'))return;}}
+  currentReport.status='pending';currentReport.submittedAt=now();
+  const rs=reports();const idx=rs.findIndex(r=>r.id===currentReport.id);if(idx>=0)rs[idx]=currentReport;else rs.unshift(currentReport);setReports(rs);
+  logActivity(currentReport.staffName,'submit_report','Submitted report '+currentReport.date);
+  // notify owner (console + message)
+  messages().unshift({id:uid(),fromId:currentReport.staffId,fromName:currentReport.staffName,toId:users().find(u=>u.role==='owner').id,toName:'Owner',text:`New report submitted for ${currentReport.date}. Gross: ${peso(c.gross)}, Net: ${peso(c.net)}.`,time:now(),read:false,reportId:currentReport.id});
+  setMessages(messages());
+  currentReport=null;
+  alert('Report submitted for approval!');
+  setView('myreports');
+}
+function cancelSale(){currentReport=null;setView('dashboard');}
+function handleGcashFiles(files){
+  Array.from(files).forEach(f=>{
+    const reader=new FileReader();
+    reader.onload=e=>{currentReport.gcashProofs=currentReport.gcashProofs||[];currentReport.gcashProofs.push({name:f.name,data:e.target.result,uploadedAt:now()});refreshSale();};
+    reader.readAsDataURL(f);
+  });
+}
+function removeGcashProof(i){
+  if(!currentReport.gcashProofs) return;
+  currentReport.gcashProofs.splice(i,1);
+  refreshSale();
+}
+
+function staffEggs(){
+  const u=currentUser();const my=reports().filter(r=>r.staffId===u.id);
+  return `<div class="card"><h3 class="font-semibold mb-3">My Egg Inventory</h3>
+  <div class="overflow-x-auto"><table class="table"><thead><tr><th>Date</th><th>Start</th><th>Trays</th><th>Added</th><th>Used</th><th>Wasted</th><th>Remaining</th></tr></thead><tbody>
+  ${my.map(r=>{const c=calcReport(r);return `<tr><td>${r.date}</td><td>${r.eggStart||0}</td><td>${r.eggTrays||0}</td><td>${c.eggsAdded}</td><td>${r.eggUsed||0}</td><td>${r.eggWasted||0}</td><td class="${c.eggsRem<0?'text-red-600 font-bold':''}">${c.eggsRem}</td></tr>`}).join('')||'<tr><td colspan="7" class="text-gray-400">No data</td></tr>'}
+  </tbody></table></div></div>`;
+}
+function staffExpenses(){
+  const u=currentUser();const my=reports().filter(r=>r.staffId===u.id);
+  const all=[];my.forEach(r=>(r.expenses||[]).forEach(e=>all.push({...e,date:r.date})));
+  return `<div class="card"><h3 class="font-semibold mb-3">My Expenses</h3>
+  <div class="overflow-x-auto"><table class="table"><thead><tr><th>Date</th><th>Name</th><th>Category</th><th>Amount</th><th>Description</th></tr></thead><tbody>
+  ${all.map(e=>`<tr><td>${e.date}</td><td>${e.name}</td><td>${e.category}</td><td>${peso(e.amount)}</td><td>${e.desc||''}</td></tr>`).join('')||'<tr><td colspan="5" class="text-gray-400">No expenses</td></tr>'}
+  </tbody></table></div></div>`;
+}
+function staffPetty(){
+  const u=currentUser();const my=reports().filter(r=>r.staffId===u.id);
+  return `<div class="card"><h3 class="font-semibold mb-3">My Petty Cash</h3>
+  <div class="overflow-x-auto"><table class="table"><thead><tr><th>Date</th><th>Begin</th><th>Added</th><th>Used</th><th>Remaining</th><th>Description</th></tr></thead><tbody>
+  ${my.map(r=>{const c=calcReport(r);return `<tr><td>${r.date}</td><td>${peso(r.pcBegin||0)}</td><td>${peso(r.pcAdd||0)}</td><td>${peso(r.pcUsed||0)}</td><td>${peso(c.pcRem)}</td><td>${r.pcDesc||''}</td></tr>`}).join('')||'<tr><td colspan="6" class="text-gray-400">No data</td></tr>'}
+  </tbody></table></div></div>`;
+}
+function staffGcash(){
+  const u=currentUser();const my=reports().filter(r=>r.staffId===u.id);
+  const all=[];my.forEach(r=>(r.gcashProofs||[]).forEach(g=>all.push({...g,date:r.date})));
+  return `<div class="card"><h3 class="font-semibold mb-3">My GCash Proofs</h3>
+  <div class="flex gap-3 flex-wrap">${all.map(g=>`<div class="border rounded p-2"><img src="${g.data}" class="w-32 h-32 object-cover rounded"/><p class="text-xs mt-1">${g.date} - ${g.name}</p></div>`).join('')||'<p class="text-gray-400">No proofs</p>'}</div></div>`;
+}
+function staffMyReports(){
+  const u=currentUser();const my=reports().filter(r=>r.staffId===u.id);
+  return `<div class="card"><h3 class="font-semibold mb-3">My Reports</h3>${reportTable(my)}</div>`;
+}
+function staffMessages(){
+  const u=currentUser();
+  const msgs=messages().filter(m=>m.toId===u.id||m.fromId===u.id);
+  return `<div class="card"><h3 class="font-semibold mb-3">Messages</h3>
+  <div class="space-y-2">
+  ${msgs.map(m=>`<div class="border rounded p-3 ${!m.read&&m.toId===u.id?'bg-orange-50':''}">
+    <div class="flex justify-between text-sm"><span class="font-semibold">${m.fromName} → ${m.toName}</span><span class="text-gray-400">${phTime(m.time)}</span></div>
+    <p class="mt-1">${m.text}</p>
+    ${m.toId===u.id&&!m.read?`<button class="btn btn-gray text-xs mt-2" onclick="markRead('${m.id}')">Mark Read</button>`:''}
+  </div>`).join('')||'<p class="text-gray-400">No messages</p>'}
+  </div></div>`;
+}
+function markRead(id){const msgs=messages();const m=msgs.find(x=>x.id===id);if(m)m.read=true;setMessages(msgs);render();}
+function staffMyActivity(){
+  const u=currentUser();const a=activity().filter(x=>x.who===u.name);
+  return `<div class="card"><h3 class="font-semibold mb-3">My Activity</h3>
+  <div class="space-y-2">${a.map(x=>`<div class="border-b py-2 text-sm">${x.action} — ${x.details} <span class="text-gray-400 float-right">${phTime(x.time)}</span></div>`).join('')||'<p class="text-gray-400">No activity</p>'}</div></div>`;
+}
+
+// ===================== OWNER ACTIONS ON REPORTS =====================
+function viewReport(id){
+  const r=reports().find(x=>x.id===id);if(!r)return;
+  const c=calcReport(r);const st=staff().find(s=>s.id===r.staffId);
+  const m=document.createElement('div');m.className='modal-bg';m.innerHTML=`<div class="modal"><h3 class="font-bold mb-3">Report Detail — ${r.date}</h3>
+  <div class="grid md:grid-cols-2 gap-3 text-sm">
+    <div><b>Staff:</b> ${st?st.name:r.staffName}</div>
+    <div><b>Status:</b> ${r.status}</div>
+    <div><b>Regular Qty:</b> ${r.regQty} → ${peso(c.regSales)}</div>
+    <div><b>Vegetarian Qty:</b> ${r.vegQty} → ${peso(c.vegSales)}</div>
+    <div><b>Gross:</b> ${peso(c.gross)}</div>
+    <div><b>Discounts:</b> ${peso(r.discount||0)}</div>
+    <div><b>Net Sales:</b> ${peso(c.net)}</div>
+    <div><b>Cash:</b> ${peso(c.cash)}</div>
+    <div><b>GCash:</b> ${peso(c.gcash)}</div>
+    <div><b>Collections:</b> ${peso(c.coll)} (diff ${peso(c.diff)})</div>
+    <div><b>Expenses:</b> ${peso(c.exp)}</div>
+    <div><b>Net Income:</b> ${peso(c.income)}</div>
+    <div><b>Eggs Remaining:</b> ${c.eggsRem}</div>
+    <div><b>Petty Cash Remaining:</b> ${peso(c.pcRem)}</div>
+  </div>
+  ${r.gcashProofs&&r.gcashProofs.length?`<div class="mt-3"><b>GCash Proofs:</b><div class="flex gap-2 flex-wrap">${r.gcashProofs.map(g=>`<img src="${g.data}" class="w-24 h-24 object-cover rounded border"/>`).join('')}</div></div>`:''}
+  <div class="flex gap-2 justify-end mt-4"><button class="btn btn-gray" onclick="this.closest('.modal-bg').remove()">Close</button></div>
+  </div>`;
+  document.body.appendChild(m);
+}
+function approveReport(id){
+  const rs=reports();const r=rs.find(x=>x.id===id);if(!r)return;
+  r.status='approved';r.approvedAt=now();r.approvedBy=currentUser().name;setReports(rs);
+  logActivity(currentUser().name,'approve_report','Approved report '+r.date+' by '+r.staffName);
+  messages().unshift({id:uid(),fromId:currentUser().id,fromName:'Owner',toId:r.staffId,toName:r.staffName,text:`Your daily report for ${r.date} has been APPROVED.`,time:now(),read:false,reportId:r.id});
+  setMessages(messages());
+  render();
+}
+function rejectReport(id){
+  const reason=prompt('Reason for rejection/correction:');if(reason===null)return;
+  const rs=reports();const r=rs.find(x=>x.id===id);if(!r)return;
+  r.status='rejected';setReports(rs);
+  logActivity(currentUser().name,'reject_report','Rejected report '+r.date);
+  messages().unshift({id:uid(),fromId:currentUser().id,fromName:'Owner',toId:r.staffId,toName:r.staffName,text:`Your daily report for ${r.date} needs correction: ${reason}`,time:now(),read:false,reportId:r.id});
+  setMessages(messages());
+  render();
+}
+
+render();
+</script>
+</body>
+</html>
